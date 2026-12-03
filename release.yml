@@ -1,0 +1,68 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build the Android APK and the web bundle
+# and attach them to a GitHub Release in this repository.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: ${{ hashFiles('app/pubspec.yaml') != '' }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Restore Firebase config from GitHub Secrets
+        env:
+          FIREBASE_OPTIONS_B64: ${{ secrets.FIREBASE_OPTIONS_DART_B64 }}
+          GOOGLE_SERVICES_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -n "$FIREBASE_OPTIONS_B64" ]; then
+            echo "$FIREBASE_OPTIONS_B64" | base64 -d > lib/firebase_options.dart
+          fi
+          if [ -n "$GOOGLE_SERVICES_B64" ]; then
+            echo "$GOOGLE_SERVICES_B64" | base64 -d > android/app/google-services.json
+          fi
+      - run: flutter pub get
+      - run: flutter test
+      - name: Restore signing keystore (if configured in GitHub Secrets)
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > android/app/pangu-upload.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=pangu-upload.jks\n' "$KS_PASS" "$KEY_PASS" "$KEY_ALIAS" > android/key.properties
+          fi
+      # NOTE: until a release keystore is configured through encrypted GitHub
+      # Secrets (Phase 12), this APK is NOT release-signed and is for testing only.
+      - run: flutter build apk --release
+      - run: flutter build web --release
+      - name: Package web build
+        run: cd build/web && zip -r ../../pangu-web.zip .
+      - name: Checksums
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk pangu-${{ github.ref_name }}.apk
+          sha256sum pangu-${{ github.ref_name }}.apk pangu-web.zip > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/pangu-${{ github.ref_name }}.apk
+            app/pangu-web.zip
+            app/SHA256SUMS.txt
